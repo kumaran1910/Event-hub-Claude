@@ -101,7 +101,7 @@ test.describe('Booking Management — Critical Happy Paths', () => {
     // -- Step 3: Verify breadcrumb shows booking ref --
     await expect(page.locator('span.font-mono.font-bold').first()).toContainText(bookingRef);
 
-    // -- Step 4: Verify event details section --
+    // -- Step 4: Verify event details section -----
     await expect(page.getByText('Event Details')).toBeVisible();
     await expect(page.getByText(eventTitle).first()).toBeVisible();
 
