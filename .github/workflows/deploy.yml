@@ -34,8 +34,10 @@ name: Deploy – Production
 
 on:
   # Auto-deploy when code is merged (pushed) to main
-  push:
-    branches: [main]
+  # DISABLED: requires production secrets (SERVER_HOST, SERVER_SSH_KEY, etc.)
+  # that are not configured in this fork. Re-enable when those secrets exist.
+  # push:
+  #   branches: [main]
 
   # Allow on-demand deploys from the GitHub Actions UI
   workflow_dispatch:

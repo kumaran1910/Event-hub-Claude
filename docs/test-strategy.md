@@ -1,282 +1,116 @@
-# EventHub — Booking Management Test Strategy
+# EventHub — Booking Test Strategy
 
-Generated: 2026-03-06
-Input: `docs/test-scenarios.md` (53 scenarios, TC-001 to TC-510)
+Scope: **Booking feature area** — scenarios `TC-042–047`, `TC-048`, `TC-060–068`, `TC-069–070` (Happy Path) and `TC-100–107`, `TC-111`, `TC-113`, `TC-115` (Business Rules) from `docs/test-scenarios.md`. Events/Admin scenarios are out of scope here.
 
----
-
-## 1. Layer Distribution Summary
-
-| Layer | TC Count | Focus | Approx. Run Time |
-|---|---|---|---|
-| **Unit** | 5 | Pure functions with no I/O (`randomRef`, `generateUniqueRef`, price calc) | < 1s total |
-| **API / Integration** | 22 | Backend contract, auth enforcement, business rule execution, DB state | 10–30s total |
-| **Component** | 14 | Client-side UI states, conditional rendering, mocked API responses | 5–15s total |
-| **E2E** | 12 | Critical user journeys, multi-page flows, cross-session security | 2–5 min total |
-| **Total** | **53** | | |
-
-**Pyramid shape**: Unit (5) → API (22) → Component (14) → E2E (12) ✓
-
-> **Note on multi-layer coverage**: TC-102 (booking ref prefix) and TC-106 (price calculation) are intentionally tested at Unit + API for defense-in-depth. The E2E layer confirms only the critical happy path end-to-end.
+Input: `docs/test-scenarios.md` (Booking section). Decisions follow the decision rules: pure function with no I/O → Unit; backend business rule or API contract → API; single component rendering / UI state → Component; multi-page journey or full-stack flow → E2E. Every assignment where the scenario's "Suggested Layer" differs from the final layer is listed under Contested Assignments.
 
 ---
 
-## 2. Layer Assignments
+## Distribution Table
 
-### Unit Tests
-_Criteria: Pure function, no I/O, no DB. Source: `backend/src/services/bookingService.js`_
-
-| TC | Title | Function Under Test | File:Line |
-|---|---|---|---|
-| TC-102 | Booking ref prefix matches event title first character | `randomRef(eventTitle)` | `bookingService.js:11` |
-| TC-405 | Booking ref uniqueness — collision retry mechanism | `generateUniqueRef(eventTitle)` with mocked `findByRef` | `bookingService.js:21` |
-| TC-406 | Price calculation: totalPrice = price × quantity | inline expression `parseFloat(event.price) * data.quantity` | `bookingService.js:99` |
-| TC-408 | Event title starting with digit — prefix is digit char | `randomRef('100 Days Festival')` | `bookingService.js:12` |
-
-**Rationale**: `randomRef()` and `generateUniqueRef()` are pure/near-pure functions requiring only a mocked `bookingRepository.findByRef`. Testing them at API or E2E adds overhead with no added confidence. The price formula is a one-liner with no branching — unit is the correct and only layer needed.
-
----
-
-### API / Integration Tests
-_Criteria: Backend business rule, API contract, or requires real DB state. Auth enforced via JWT. Source: `bookingController.js`, `bookingService.js`, `bookingValidator.js`_
-
-#### Happy Path — API contracts
-| TC | Title | Endpoint | Service Function |
-|---|---|---|---|
-| TC-007 | Lookup booking by reference | `GET /api/bookings/ref/:ref` | `bookingService.getBookingByRef` |
-| TC-107 | Bookings list pagination response shape | `GET /api/bookings?page=1&limit=10` | `bookingService.getBookings` |
-| TC-407 | Page 2 pagination with partial results | `GET /api/bookings?page=2&limit=5` | `bookingService.getBookings` |
-
-#### Business Rules — DB-dependent
-| TC | Title | Service Function | Key Code |
-|---|---|---|---|
-| TC-100 / TC-400 | FIFO pruning — 10th booking deletes oldest from different event | `bookingService.createBooking` | `findOldestUserBookingExcludingEvent` at `bookingService.js:73` |
-| TC-101 / TC-401 | FIFO same-event fallback — seat permanently burned | `bookingService.createBooking` | `sameEventFallback` + `eventRepository.decrementSeats` at `bookingService.js:95` |
-| TC-108 | Seat release after cancel (dynamic event, computed availability) | `bookingService.cancelBooking` | `bookingRepository.delete(id)` at `bookingService.js:133` |
-| TC-406 | Clear all with 1 booking — `deleted` count = 1 | `bookingService.clearAllBookings` | `bookingRepository.deleteAllForUser` at `bookingService.js:122` |
-
-#### Security — Auth Enforcement
-| TC | Title | Endpoint | Enforcement Point |
-|---|---|---|---|
-| TC-201 | Cross-user GET booking returns 403 | `GET /api/bookings/:id` | `bookingService.js:57`: `booking.userId !== userId` |
-| TC-202 | Cross-user DELETE booking returns 403 | `DELETE /api/bookings/:id` | `bookingService.js:129`: `booking.userId !== userId` |
-| TC-206 | Cross-user ref lookup returns 403 | `GET /api/bookings/ref/:ref` | `bookingService.js:64`: `booking.userId !== userId` |
-| TC-203 | Unauthenticated GET /api/bookings returns 401 | `GET /api/bookings` | Auth middleware (no token) |
-| TC-204 | Unauthenticated GET /api/bookings/:id returns 401 | `GET /api/bookings/:id` | Auth middleware |
-| TC-205 | Unauthenticated DELETE /api/bookings returns 401 | `DELETE /api/bookings` | Auth middleware |
-
-#### Negative / Validation
-| TC | Title | Validator / Service | Validation Rule |
-|---|---|---|---|
-| TC-301 | GET non-existent booking returns 404 | `bookingService.getBookingById` | `NotFoundError` at `bookingService.js:56` |
-| TC-302 | Create booking with insufficient seats returns 400 | `bookingService.createBooking` | `InsufficientSeatsError` at `bookingService.js:89` |
-| TC-303 | Create booking for non-existent event returns 404 | `bookingService.createBooking` | `NotFoundError` at `bookingService.js:83` |
-| TC-304 | Missing required fields returns 400 | `bookingValidator.validateCreateBooking` | `bookingValidator.js:22-44` |
-| TC-305 | Quantity = 0 or negative returns 400 | `bookingValidator.validateCreateBooking` | `isInt({ min: 1, max: 10 })` at `bookingValidator.js:39` |
-| TC-306 | Quantity > 10 returns 400 | `bookingValidator.validateCreateBooking` | `isInt({ min: 1, max: 10 })` at `bookingValidator.js:39` |
-| TC-307 | Cancel already-cancelled booking returns 404 | `bookingService.cancelBooking` | `bookingRepository.findById` returns null → `NotFoundError` |
-
----
-
-### Component Tests
-_Criteria: Single component renders correctly for a given prop or mocked state. No real network calls. Source: `frontend/app/bookings/page.tsx`, `frontend/app/bookings/[id]/page.tsx`_
-
-#### Refund Eligibility — `RefundEligibility` component (`[id]/page.tsx:21`)
-| TC | Title | Props / State | Assertion |
-|---|---|---|---|
-| TC-103 | quantity=1 → "Eligible for refund" result | `quantity={1}`, click check, wait 4s | `#refund-result` contains "Eligible for refund." |
-| TC-104 | quantity=3 → "Not eligible" with correct count | `quantity={3}`, click check, wait 4s | `#refund-result` contains "Group bookings (3 tickets) are non-refundable" |
-| TC-404 | quantity=2 boundary → NOT eligible | `quantity={2}`, click check, wait 4s | `#refund-result` shows ineligible message |
-| TC-105 | Spinner shows during the 4-second check | `quantity={1}`, click check | `#refund-spinner` visible immediately; disappears after 4s (`timeout: 6000`) |
-| TC-508 | Full state machine: idle → checking → result | `quantity={1}` | Button hidden after click; spinner visible then replaced by result |
-
-#### Bookings List — `BookingsContent` component (`page.tsx:14`)
-| TC | Title | Mocked State | Assertion |
-|---|---|---|---|
-| TC-500 | Loading skeleton renders while fetching | `isLoading = true` (mock) | 5 `BookingCardSkeleton` elements visible |
-| TC-501 | Empty state when no bookings | `data.data = []` (mock empty response) | "No bookings yet" heading + "Browse Events" link |
-| TC-308 | Error state when server unreachable | `isError = true` (mock) | "Couldn't load bookings" + "Retry" button visible |
-| TC-109 | "Clear all bookings" button always visible with bookings | `data.data = [booking]` | "Clear all bookings" link in DOM |
-| TC-507 | Button shows "Clearing…" during in-flight API call | `clearing = true` state | Button text = "Clearing…", `disabled` attribute set |
-| TC-510 | Pagination renders when totalPages > 1 | Mock `pagination.totalPages = 3` | Pagination component visible with correct page |
-
-#### Booking Detail — `BookingDetailPage` component (`[id]/page.tsx:91`)
-| TC | Title | Mocked State | Assertion |
-|---|---|---|---|
-| TC-502 | Full-screen spinner while loading | `isLoading = true` (mock) | `Spinner size="lg"` visible |
-| TC-300 | "Booking not found" renders on 404 | `isError = true`, `error.status = 404` | EmptyState title = "Booking not found" |
-
----
-
-### E2E Tests
-_Criteria: Multi-page user journey, full-stack data flow, cross-session security requiring real browser state. Source: Playwright, `playwright.config.ts`_
-
-#### Critical Happy Paths (must have green before shipping)
-| TC | Title | Precondition | Journey Scope |
-|---|---|---|---|
-| TC-001 | View bookings list with existing bookings | 1+ bookings in DB | Login → `/bookings` → assert cards rendered |
-| TC-002 | View single booking detail page | 1+ bookings | Login → `/bookings` → "View Details" → `/bookings/:id` → assert all sections |
-| TC-003 | Cancel a single booking from detail page | 1+ bookings | Login → detail → "Cancel Booking" → confirm → assert redirect + toast |
-| TC-004 | Clear all bookings | 1+ bookings | Login → `/bookings` → "Clear all bookings" → confirm → assert empty state |
-| TC-006 | Navigate to bookings after completing a booking | Fresh account | Login → book event → "View My Bookings" → assert booking in list |
-
-#### Business Rule Validation (E2E confirms end-to-end rule enforcement)
-| TC | Title | What E2E Adds Over API Test |
-|---|---|---|
-| TC-102 | Booking ref prefix matches event title first character | Validates the confirmation card UI displays the correct ref, not just API response |
-
-#### Security (requires two browser sessions)
-| TC | Title | Why Must Be E2E |
-|---|---|---|
-| TC-200 | Cross-user access shows "Access Denied" UI | Requires login as User A, capture booking ID, logout, login as User B, navigate — multi-session flow |
-| TC-509 | Access Denied vs Booking Not Found — correct state rendered | Validates `error.status === 403` branch in `[id]/page.tsx:119` renders "Access Denied" not "not found" |
-
-#### Edge Case UI Behaviors (requires real UI interaction)
-| TC | Title | Why Must Be E2E |
-|---|---|---|
-| TC-402 | Quantity = 1 minimum — decrement button disabled at 1 | UI button disabling requires real DOM interaction |
-| TC-403 | Quantity = 10 maximum — increment button disabled at 10 | UI button disabling requires real DOM interaction |
-| TC-404* | Refund eligibility at qty=2 | *Preferred as Component; E2E only if Component tests don't exist |
-
-#### UI State Requiring Real Navigation
-| TC | Title | Why Must Be E2E |
-|---|---|---|
-| TC-503 | Cancel booking confirmation dialog appears | Requires real booking ID + navigation to detail page; dialog needs live DOM |
-| TC-504 | Dismiss cancel dialog — booking NOT cancelled | Same as TC-503; must verify no API call was made after dismiss |
-| TC-505 | Breadcrumb shows booking ref | Part of TC-002; verify `booking.bookingRef` rendered in breadcrumb nav |
-| TC-506 | Cancel success — toast + redirect to `/bookings` | Validates `onSuccess` callback: toast visible + `router.push('/bookings')` |
-
----
-
-## 3. Decision Rationale — Contested Assignments
-
-### TC-103 / TC-104 / TC-105 — Refund Eligibility → Component (not E2E)
-**Original suggestion**: E2E / Component
-**Decision**: Component only
-
-**Rationale**: The `RefundEligibility` component at `[id]/page.tsx:21` is 100% client-side. The logic is:
-```javascript
-setTimeout(() => {
-  setStatus(quantity === 1 ? 'eligible' : 'ineligible');
-}, 4000);
-```
-There is no backend API call. No database. No network. This makes E2E testing this rule wasteful — it adds login overhead, navigation to a real booking, and 4+ seconds of waiting per test. A component test with `quantity={1}` and `quantity={2}` covers all branches in milliseconds. The 4-second spinner is also best validated at Component level using Playwright's `timeout` assertion, as documented in `playwright-best-practices.md:134`.
-
----
-
-### TC-304 / TC-305 / TC-306 — Validation Errors → API (not E2E)
-**Original suggestion**: API
-**Decision**: API confirmed — do NOT add E2E coverage
-
-**Rationale**: Input validation lives entirely in `bookingValidator.validateCreateBooking` (`bookingValidator.js:15`). The validator runs before the service layer is even reached. Testing `quantity: 0` at E2E would require filling a form, submitting, and checking an error toast — but the same rule is proven more precisely with a direct `POST /api/bookings` returning `400`. E2E for validation errors is the **ice cream cone anti-pattern**: slow, brittle, and testing at the wrong level.
-
----
-
-### TC-100 / TC-101 / TC-400 / TC-401 — FIFO Pruning → API (not E2E)
-**Original suggestion**: API
-**Decision**: API confirmed — do NOT add E2E coverage for FIFO
-
-**Rationale**: FIFO pruning is orchestrated entirely in `bookingService.createBooking` (`bookingService.js:70-97`). It involves:
-1. `bookingRepository.countUserBookings(userId)` — count check
-2. `bookingRepository.findOldestUserBookingExcludingEvent(userId, eventId)` — FIFO selection
-3. `bookingRepository.delete(oldest.id)` — pruning
-4. `eventRepository.decrementSeats(eventId, quantity)` — seat burn for same-event fallback
-
-None of these are observable in the UI without checking booking counts before and after. An API test can precisely set up 9 bookings, issue the 10th, and assert DB state. E2E would be fragile (requires pre-seeding 9 bookings, timing-sensitive).
-
----
-
-### TC-200 / TC-509 — Cross-User Security → E2E (not just API)
-**Original suggestion**: E2E (Security)
-**Decision**: Both API and E2E required
-
-**Rationale**: TC-201 covers the API-level 403. But TC-200 and TC-509 test the **frontend handling** of the 403 response:
-```typescript
-// [id]/page.tsx:119
-const is403 = (error as any)?.status === 403;
-return <EmptyState title={is403 ? 'Access Denied' : 'Booking not found'} ... />
-```
-This branch is only exercised by navigating to a real cross-user URL in a real browser. The correct EmptyState variant being rendered is a UI-layer assertion that API tests cannot make.
-
----
-
-### TC-500 / TC-501 / TC-308 — Loading/Error/Empty States → Component (not E2E)
-**Original suggestion**: E2E / Component
-**Decision**: Component with mocked API responses
-
-**Rationale**: All three states (loading, error, empty) are driven by React Query flags (`isLoading`, `isError`, empty `data.data`). These are testable via `page.route()` interception as documented in `playwright-best-practices.md:241`:
-```javascript
-await page.route('**/api/bookings**', async (route) => {
-  await route.fulfill({ status: 500, body: JSON.stringify({ error: 'Server error' }) });
-});
-```
-Running a full E2E test just to verify skeleton rendering is wasteful. Component tests with route interception isolate the frontend logic from backend availability.
-
----
-
-## 4. Anti-Patterns to Avoid
-
-These anti-patterns were identified from the suggested layers in `test-scenarios.md` and must NOT be implemented:
-
-| Anti-Pattern | Affected TCs | Correct Approach |
-|---|---|---|
-| Testing `quantity` boundary (0, 11) at E2E | TC-305, TC-306 | API test: `POST /api/bookings` with invalid quantity → verify 400 response from `bookingValidator.js:39` |
-| Testing 4-second refund spinner at E2E (login + navigate + wait) | TC-103, TC-104, TC-105 | Component test: render `<RefundEligibility quantity={1} />`, click, assert spinner then result |
-| Testing FIFO pruning at E2E (requires 9+ bookings pre-seeded) | TC-100, TC-101 | API test: use direct `POST /api/bookings` calls to set up state precisely |
-| Testing "Booking not found" by navigating to `/bookings/99999` at E2E | TC-300 | Component test: mock `isError=true` with `error.status=404` via route interception |
-| Testing auth 401 responses by manipulating UI session at E2E | TC-203, TC-204, TC-205 | API test: send requests without `Authorization` header, assert 401 |
-| No E2E coverage for the cancel booking flow | — | TC-003 and TC-506 must have E2E — cancellation is a destructive action visible to users |
-
----
-
-## 5. Defense-in-Depth Coverage Map
-
-Critical rules covered at multiple layers for maximum confidence:
-
-| Rule | Unit | API | Component | E2E |
+| Layer | Count | Scenarios | Focus | Time (est.) |
 |---|---|---|---|---|
-| Booking ref prefix = event title first char | TC-102 | TC-102 | — | TC-102 |
-| Price = price × quantity | TC-106 | TC-106 | — | TC-006 (implicit) |
-| Refund: qty=1 eligible, qty>1 not eligible | — | — | TC-103, TC-104, TC-404 | — |
-| Cross-user access denied | — | TC-201 | — | TC-200, TC-509 |
-| Cancel booking — data deleted, redirect shown | — | TC-307 | — | TC-003, TC-506 |
-| FIFO pruning at 9 bookings | — | TC-100, TC-101, TC-400, TC-401 | — | — |
-| Auth required (401 on all endpoints) | — | TC-203, TC-204, TC-205 | — | — |
+| Unit | 2 | TC-100, TC-101 | Booking ref generation (`randomRef`, `generateUniqueRef` contract pieces) | Low (fast, no I/O) |
+| API | 12 | TC-048, TC-102, TC-103, TC-104, TC-105, TC-106, TC-107, TC-111, TC-113, TC-115, TC-069, TC-070 | Booking API contract: create/list/get-by-id/get-by-ref/cancel/clear-all; price, seat, FIFO, status, customer validation rules | Medium |
+| Component | 5 | TC-042, TC-043, TC-062, TC-063, TC-064 | Booking form stepper/price summary; refund eligibility UI (incl. 4-second spinner) | Medium |
+| E2E | 10 | TC-044, TC-045, TC-046, TC-047, TC-060, TC-061, TC-065, TC-066, TC-067, TC-068 | Full journeys: book via UI, view bookings list/detail, cancel from list & detail, clear all, post-booking navigation | High (each 10–30s) |
+
+Total: **29 scenarios**. E2E is narrow at the top (10/29 ≈ 34%), API middle (12/29 ≈ 41%), Unit bottom (2/29 ≈ 7%), Component 5/29 ≈ 17%. Note: for this domain most logic is embedded (not extractable to Unit), so the "wide at the bottom" ideal is constrained; contested cases are justified below.
 
 ---
 
-## 6. Implementation Priority Order
+## Layer Assignments
 
-Ship in this order — each tier unblocks the next:
+### Unit (2)
 
-**Tier 1 — P0, must pass before any release**
-- `TC-001, TC-002, TC-003, TC-004` (E2E happy paths)
-- `TC-102` (booking ref rule — Unit + API)
-- `TC-201, TC-202` (security — API)
-- `TC-200` (cross-user access — E2E)
-- `TC-302` (insufficient seats — API)
-
-**Tier 2 — P1, run in CI on every PR**
-- `TC-100, TC-101` (FIFO pruning — API)
-- `TC-103, TC-104, TC-105` (refund eligibility — Component)
-- `TC-203, TC-204, TC-205` (auth enforcement — API)
-- `TC-304, TC-305, TC-306` (validation — API)
-- `TC-500, TC-501, TC-308` (UI states — Component)
-- `TC-503, TC-506` (cancel dialog + success — E2E)
-
-**Tier 3 — P2, run nightly or pre-release**
-- `TC-405, TC-408` (edge cases — Unit)
-- `TC-107, TC-407` (pagination — API)
-- `TC-402, TC-403` (quantity UI boundaries — E2E)
-- `TC-507, TC-508, TC-510` (UI micro-states — Component)
-
----
-
-## 7. Source File Map for Test Generation
-
-| Layer | Test File Location | Key Source Files |
+| TC-ID | Scenario | Source |
 |---|---|---|
-| Unit | `tests/unit/bookingService.test.js` | `backend/src/services/bookingService.js` |
-| API | `tests/api/bookings.api.spec.js` | `backend/src/routes/`, `backend/src/validators/bookingValidator.js` |
-| Component | `tests/components/booking-ui.spec.js` | `frontend/app/bookings/page.tsx`, `frontend/app/bookings/[id]/page.tsx` |
-| E2E | `tests/booking-management.spec.js` | Full stack; use `rahulshetty1@gmail.com` / `rahulshetty1@yahoo.com` |
+| TC-100 | Booking ref starts with the uppercase first letter of the event title | `backend/src/services/bookingService.js:11-18` — `randomRef(eventTitle)` derives the prefix from `eventTitle?.[0]` (no I/O) |
+| TC-101 | Booking ref matches `[A-Z]-[A-Z0-9]{6}` and is unique | `backend/src/services/bookingService.js:8-32` — `randomRef` format is pure; uniqueness requires `bookingRepository.findByRef` (I/O) and is therefore also covered at API (see TC-101 under API) |
+
+### API (12)
+
+| TC-ID | Scenario | Source |
+|---|---|---|
+| TC-048 | API `POST /api/bookings` creates a booking | `backend/src/routes/bookingRoutes.js:318` → `backend/src/controllers/bookingController.js:31` (`createBooking`) → `backend/src/services/bookingService.js:68-119` (seat check :85-92, ref :100, status `'confirmed'` :113, `totalPrice` :99) |
+| TC-102 | Total price = price × quantity | `backend/src/services/bookingService.js:99` (`parseFloat(event.price) * data.quantity`) |
+| TC-103 | Available seat count decreases after a booking | `backend/src/services/bookingService.js:85-92` + `backend/src/services/eventService.js:6-20` (`withPersonalSeats`) |
+| TC-104 | Cancelling a booking restores seat availability | `backend/src/services/bookingService.js:126-136` (cancel deletes booking; `withPersonalSeats` recomputes availability) |
+| TC-105 | Same user can book the same event multiple times | `backend/src/repositories/bookingRepository.js:91-99` (`getBookedQuantitiesForEvents`) + `withPersonalSeats` seat cap logic |
+| TC-106 | 10th booking triggers FIFO replacement of the oldest booking | `backend/src/services/bookingService.js:70-79`, `backend/src/repositories/bookingRepository.js:65-85` (`countUserBookings`, `findOldestUserBookingExcludingEvent`) |
+| TC-107 | FIFO pruning prefers the oldest booking from a different event | `backend/src/repositories/bookingRepository.js:79-84` (`findOldestUserBookingExcludingEvent`) + `backend/src/services/bookingService.js:70-78` |
+| TC-111 | Ticket quantity capped at 10 or available seats (whichever is lower) | `backend/src/validators/bookingValidator.js:39-41` (quantity 1–10) + `backend/src/services/bookingService.js:85-92` (`InsufficientSeatsError` when `personalAvailable < quantity`) |
+| TC-113 | New booking status is "confirmed" | `backend/src/services/bookingService.js:112-114` (status `'confirmed'`) |
+| TC-115 | Customer form accepts valid 10-digit phone and email formats | `backend/src/validators/bookingValidator.js:22-37` (name ≥ 2 chars, valid email, phone format) |
+| TC-069 | API booking endpoints return the user's bookings | `backend/src/routes/bookingRoutes.js:148` (GET /), `:196` (GET /ref/:ref), `:240` (GET /:id) → `backend/src/controllers/bookingController.js:4-25` → `bookingService.getBookings/getBookingById/getBookingByRef` |
+| TC-070 | API cancel and clear-all booking endpoints succeed | `backend/src/routes/bookingRoutes.js:321` (DELETE /), `:369` (DELETE /:id) → `bookingController.cancelBooking` / `clearAllBookings` |
+
+### Component (5)
+
+| TC-ID | Scenario | Source |
+|---|---|---|
+| TC-042 | Quantity stepper respects valid bounds | `frontend/app/events/[id]/page.tsx:69-157` (BookingForm: `+`/`−` buttons, `#ticket-count`, max `min(10, availableSeats)`) |
+| TC-043 | Price summary updates live with quantity | `frontend/app/events/[id]/page.tsx:141-150` (price × quantity total row) |
+| TC-062 | Refund eligibility — single-ticket booking is eligible | `frontend/app/bookings/[id]/page.tsx:21-70` (RefundEligibility: `quantity === 1 ? eligible : ineligible`) |
+| TC-063 | Refund eligibility — group booking is not eligible | `frontend/app/bookings/[id]/page.tsx:27` (`quantity > 1` → ineligible; message uses booking quantity) |
+| TC-064 | Refund check shows spinner before revealing the result | `frontend/app/bookings/[id]/page.tsx:30-68` (4-second `setTimeout` spinner) |
+
+### E2E (10)
+
+| TC-ID | Scenario | Source |
+|---|---|---|
+| TC-044 | Book a single ticket successfully | Full journey: login → `/events/:id` → booking form → confirm → confirmation card |
+| TC-045 | Book multiple tickets successfully | Same journey with quantity > 1 |
+| TC-046 | "View My Booksings" link opens the bookings list after booking | Confirmation card (`frontend/app/events/[id]/page.tsx:47-55`) → `/bookings` → booking card appears |
+| TC-047 | "Browse More Events" returns to the events list | Confirmation card button |
+| TC-060 | Bookings list displays all booking cards | `/bookings` page (`frontend/app/bookings/page.tsx:94-107`) + `BookingCard` (`frontend/components/bookings/BookingCard.jsx:30-99`) |
+| TC-061 | Booking detail page shows all sections | `/bookings/:id` page (`frontend/app/bookings/[id]/page.tsx:143-226`) |
+| TC-065 | Cancel a booking from the bookings list card | `BookingCard` cancel button + `ConfirmDialog` ("Yes, cancel it") |
+| TC-066 | Cancel a booking from the detail page | Detail page "Cancel Booking" → confirm dialog → toast "Booking cancelled successfully" → redirect to `/bookings` |
+| TC-067 | Clear all bookings shows the empty state | `/bookings` "Clear all bookings" (confirm) → "No bookings yet" empty state (`frontend/app/bookings/page.tsx:56-62, 80-92`) |
+| TC-068 | "← Back to My Bookings" returns to the list | `frontend/app/bookings/[id]/page.tsx:208-212` |
+
+---
+
+## Contested Assignments (decision rationale)
+
+**TC-060 / TC-061 (booking list display / detail sections)** — Scenario "Suggested Layer: E2E"; considered Component (data comes from React Query hooks hitting the bookings API). Rationale: the scenarios assert data returned by the API rendered in the UI across a navigation (list → detail). E2E is the lowest layer that exercises the real full stack (API → hook → component). Component tests with mocked API data can be added later as defense-in-depth once component test infra exists.
+
+**TC-042 / TC-043 (stepper + price summary)** — Scenario "Suggested Layer: E2E"; considered E2E. Rationale: these are pure form interactions (button clicks, quantity state, total recomputation) with no navigation or API call. Push down to Component. E2E coverage would duplicate.
+
+**TC-062 / TC-063 / TC-064 (refund eligibility)** — Scenario "Suggested Layer: E2E"; considered E2E but the logic is client-side with a fixed 4-second `setTimeout`. Rationale: Component (with fake timers for the spinner duration). E2E would burn ~8 seconds per scenario (4s check + 4s result wait) and adds no coverage beyond the component. Per best-practices, the timed spinner must use auto-waiting assertions (`expect(...).toBeVisible()` / `not.toBeVisible({ timeout })`) — never `waitForTimeout`.
+
+**TC-102 (totalPrice)** — Scenario "Suggested Layer: E2E"; considered E2E. Rationale: `totalPrice = price × quantity` is a backend business rule computed in `bookingService.createBooking` (`bookingService.js:99`). Push down to API: assert `totalPrice` in the `POST /api/bookings` response. The UI display is covered by TC-045 (E2E) as defense in depth.
+
+**TC-100 / TC-101 (booking ref format)** — Scenario "Suggested Layer: E2E"; considered E2E and API. Rationale: `randomRef` is a pure function (no I/O) → Unit for the format/prefix rule. Uniqueness requires a DB lookup (`generateUniqueRef` → `findByRef`) → API (create two bookings, assert distinct refs). The existing E2E regex assertion (`TC-102` in `tests/booking-management.spec.js`) is an anti-pattern: pure logic belongs at Unit/API.
+
+**TC-065 / TC-066 / TC-067 (cancel / clear all)** — Scenario "Suggested Layer: E2E"; considered API (DELETE endpoints exist) and E2E. Rationale: the UI journeys (dialog confirm, toast, redirect, list update) are E2E; the cancellation itself (`DELETE /api/bookings/:id`, `DELETE /api/bookings`) is API. Defense-in-depth at both layers.
+
+**TC-044 / TC-045 (book ticket via UI)** — Scenario "Suggested Layer: E2E"; considered API. Rationale: full journey (login → event detail → form → confirm) is E2E. The booking creation contract (TC-048) is API. Defense-in-depth.
+
+**TC-111 (quantity cap)** — Scenario "Suggested Layer: E2E"; considered API and Unit. Rationale: the cap `min(10, availableSeats)` is enforced twice: at the API by `bookingValidator` (quantity 1–10) and by the seat check in `createBooking` (throws `InsufficientSeatsError`), and in the UI by the stepper. Push down to API (validator + service check). The pure `min(10, availableSeats)` computation is inline in the BookingForm; a Unit test is only possible if extracted.
+
+**TC-068 (back navigation)** — Navigation-only scenario; E2E kept (single navigation step), but priority is P2/low value.
+
+---
+
+## Anti-Patterns Found in Existing Tests
+
+Existing test file: `tests/booking-management.spec.js` (tests: TC-001, TC-002, TC-003, TC-004, TC-006, TC-102).
+
+1. **Ice-cream cone** — the entire existing suite is E2E (no API, Unit, or Component layers at all). For this scope, add the API layer tests (TC-048, TC-069, TC-070) and Unit tests (TC-100) via the smallest reliable runner (see infra note).
+2. **Pure logic tested at E2E** — the existing "TC-102" test asserts the booking ref regex (`/^T-[A-Z0-9]{6}$/`) at E2E. `randomRef` is a pure function with no I/O; this belongs in Unit (`randomRef`) and/or API (ref format in create response).
+3. **API contract untested** — no existing test exercises `POST /api/bookings`, `GET /api/bookings`, `GET /api/bookings/:id`, `GET /api/bookings/ref/:ref`, `DELETE /api/bookings/:id`, or `DELETE /api/bookings`.
+4. **Missing refund coverage** — no test covers refund eligibility (TC-062–TC-064); when added, the 4-second spinner needs auto-waiting assertions (allowed exception to no-waitForTimeout), not arbitrary sleeps.
+5. **Input validation tested through the full UI** — the customer form rules (TC-115) and booking validator boundaries (TC-111) belong at API (`bookingValidator.js`), not via the multi-page E2E journey.
+6. **Hardcoded production base URL** — tests and `playwright.config.ts` point at `https://eventhub.rahulshettyacademy.com`, while best-practices specify `http://localhost:3000` (frontend) and `http://localhost:3001` (backend). Inconsistent; the hosted URL may be intentional for this training environment, but the config/test duplication of `BASE_URL` is fragile.
+7. **Self-containment issues** — tests depend on pre-seeded/live data (e.g., `clearBookings` before each booking) and shared demo credentials; each Booking test should create its own event/booking state or clear bookings first.
+
+---
+
+## Infrastructure Notes (required for Unit and Component layers)
+
+- **API layer**: no new infrastructure needed — Playwright's `request` fixture (or `APIRequestContext`) can call `http://localhost:3001/api` with a JWT from `/api/auth/login`.
+- **Unit layer (TC-100, TC-101)**: `randomRef` is CommonJS and pure; runnable with Node's built-in test runner (`node --test`) without new dependencies. `generateUniqueRef`'s uniqueness half needs a repository mock (e.g., injecting a `findByRef` stub) or Jest/Vitest.
+- **Component layer (TC-042, TC-043, TC-062, TC-063, TC-064)**: requires adding a frontend test runner (Vitest + Testing Library + jsdom) and mocking React Query/API calls; the 4-second spinner needs fake timers.
+- **Existing test tooling**: root has Playwright only. Backend/frontend have no test runner installed (see `backend/package.json`, `frontend/package.json`).
